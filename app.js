@@ -503,15 +503,14 @@ async function fetchSnapshot() {
     `https://raw.githubusercontent.com/wert23239/hiro-pr-tracker/main/data/prs.enc.json?ts=${Date.now()}`,
     `data/prs.enc.json?ts=${Date.now()}`,
   ];
-  for (const url of urls) {
-    try {
-      const response = await fetchWithTimeout(url);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return await response.json();
-    } catch (error) {
-      if (url === urls.at(-1)) throw error;
-    }
-  }
+  const results = await Promise.allSettled(urls.map(async (url) => {
+    const response = await fetchWithTimeout(url);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.json();
+  }));
+  const payloads = results.filter(result => result.status === "fulfilled").map(result => result.value);
+  if (!payloads.length) throw new Error("Published PR snapshots are unavailable");
+  return payloads;
 }
 
 async function loadData(password, { flash = false } = {}) {
@@ -524,7 +523,10 @@ async function loadData(password, { flash = false } = {}) {
       fetchSnapshot(),
       loadIgnores().then(() => null).catch(() => "Ignore sync unavailable; kept previous settings."),
     ]);
-    const next = await decryptData(payload, password);
+    const candidates = await Promise.allSettled(payload.map(item => decryptData(item, password)));
+    const valid = candidates.filter(result => result.status === "fulfilled").map(result => result.value);
+    if (!valid.length) throw new Error("No snapshot could be decrypted");
+    const next = valid.sort((a, b) => new Date(b.generatedAt) - new Date(a.generatedAt))[0];
     const changed = !state.data || JSON.stringify({ ...next, generatedAt: null }) !== JSON.stringify({ ...state.data, generatedAt: null });
     state.data = next;
     state.lastChecked = new Date();
