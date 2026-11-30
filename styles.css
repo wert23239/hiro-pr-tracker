@@ -543,3 +543,10 @@ pre {
 .stack-context button[aria-current] { border-color: var(--green); color: var(--green); }
 .reload-status { max-width: 430px; }
 @media (prefers-reduced-motion: reduce) { body.data-flash .summary, body.data-flash .pr-list, body.data-flash .detail { animation: none; } }
+
+.review-queue { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 18px; margin-bottom: 18px; }
+.review-queue h2 { font-size: 17px; margin: 12px 0; }
+.review-count { color: var(--muted); font-size: 14px; }
+.review-row { display: flex; flex-direction: column; gap: 4px; padding: 12px 0; border-top: 1px solid var(--line); color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
+.review-row:hover strong { color: var(--green); text-decoration: underline; }
+.review-row span, .review-queue p { color: var(--muted); }

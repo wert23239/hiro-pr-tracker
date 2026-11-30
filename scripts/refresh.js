@@ -79,7 +79,8 @@ function failureLog(run) {
   if (!run.details_url) return "";
   const match = run.details_url.match(/\/actions\/runs\/(\d+)/);
   if (!match) return "";
-  return ghText(["run", "view", match[1], "--repo", repoSlug, "--log-failed"]);
+  const log = ghText(["run", "view", match[1], "--repo", repoSlug, "--log-failed"]);
+  return log.length > 60000 ? "[Showing the last 60,000 characters; full log is available on GitHub.]\n" + log.slice(-60000) : log;
 }
 
 function reviewSummary(review) {
@@ -227,6 +228,30 @@ function collectPr(pr) {
   };
 }
 
+function collectReviewQueue() {
+  // Fail the snapshot rather than quietly publish an incomplete review queue.
+  function search(qualifier) {
+    const pages = gh(["api", "--paginate", "--slurp", "-X", "GET", "search/issues",
+      "-f", `q=repo:${repoSlug} is:pr is:open ${qualifier}`, "-f", "per_page=100"]);
+    if (pages.some(page => page.incomplete_results || page.total_count > 1000)) {
+      throw new Error("GitHub review search was incomplete");
+    }
+    return pages.flatMap(page => page.items || []);
+  }
+  const requested = new Map(search(`review-requested:${author}`).map(pr => [pr.number, pr]));
+  const teams = gh(["api", "--paginate", "user/teams?per_page=100"]);
+  for (const team of teams.filter(team => team.organization.login.toLowerCase() === owner.toLowerCase())) {
+    for (const pr of search(`team-review-requested:${owner}/${team.slug}`)) requested.set(pr.number, pr);
+  }
+  const reviewed = search(`reviewed-by:${author}`);
+  const all = new Map([...reviewed.map(pr => [pr.number, pr]), ...requested]);
+  return [...all.values()].filter(pr => pr.user?.login !== author).map(pr => ({
+    number: pr.number, title: pr.title, url: pr.html_url,
+    author: pr.user?.login || "", draft: Boolean(pr.draft), updatedAt: pr.updated_at,
+    status: requested.has(pr.number) ? "awaiting_review" : "reviewed_open",
+  })).sort((a, b) => Number(b.status === "awaiting_review") - Number(a.status === "awaiting_review") || new Date(b.updatedAt) - new Date(a.updatedAt));
+}
+
 function main() {
   const prs = gh([
     "api",
@@ -239,6 +264,7 @@ function main() {
     repo: repoSlug,
     author,
     state,
+    reviewQueue: collectReviewQueue(),
     prs: prs.map(collectPr),
   };
 

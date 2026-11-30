@@ -354,7 +354,30 @@ function renderComments(title, comments) {
   return `<section class="section"><h3>${escapeHtml(title)}</h3>${body}</section>`;
 }
 
+function renderReviewQueue() {
+  const queue = state.data.reviewQueue;
+  const section = document.querySelector("#review-queue");
+  if (!queue) {
+    section.innerHTML = "<h2>Awaiting my review</h2><p>Review queue unavailable in this snapshot. Reload after the next publisher update.</p>";
+    return;
+  }
+  const query = state.search.toLowerCase();
+  function group(status, heading, empty) {
+    const all = queue.filter(pr => pr.status === status);
+    const rows = all.filter(pr => `${pr.number} ${pr.title} ${pr.author}`.toLowerCase().includes(query));
+    return `<div><h2>${heading} <span class="review-count">${all.length}</span></h2>${rows.length ? rows.map(pr => `
+      <a class="review-row" href="${escapeHtml(pr.url)}" target="_blank" rel="noopener noreferrer">
+        <strong>#${pr.number} · ${escapeHtml(pr.title)}</strong>
+        <span>${escapeHtml(pr.author)}${pr.draft ? " · Draft" : ""} · Open on GitHub ↗</span>
+      </a>`).join("") : `<p>${all.length ? "No reviews match your search." : empty}</p>`}</div>`;
+  }
+  section.innerHTML = `<p class="eyebrow">${escapeHtml(state.data.author)} · Open, unmerged PRs · Includes team requests</p>`
+    + group("awaiting_review", "Awaiting my review", "No outstanding review requests.")
+    + group("reviewed_open", "Reviewed · not merged yet", "No previously reviewed PRs still open.");
+}
+
 function render() {
+  renderReviewQueue();
   const prs = state.data.prs.filter(matchesPr);
   renderSummary(state.data.prs);
   renderList(prs);

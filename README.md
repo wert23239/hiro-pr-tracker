@@ -34,3 +34,7 @@ HIRO_PR_STATE=all npm run refresh
 - Run `node --test tests/stacks.test.js` for dependency grouping regressions.
 
 - Branch ancestry is not proof of an intentional stack. Alex explicitly classified binary fetch #4038 → synthetic data #4028 as **Not stacked**; this relationship remains visible without dependency or merge-order instructions.
+
+## My review queue
+
+The top section lists open PRs requested from `HIRO_AUTHOR` (including their GitHub teams), followed by PRs they previously reviewed that are still open. Re-requested reviews return to Awaiting my review; merged/closed and self-authored PRs are excluded. Direct links open GitHub. The section uses the same encrypted snapshot and background publisher, and search filters its rows independently of authored-PR actionability filters. Team/search API failures abort refresh rather than silently publishing partial results.
