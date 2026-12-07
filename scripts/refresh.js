@@ -45,7 +45,11 @@ function ghGraphql(query, fields = {}) {
 }
 
 function getAll(endpoint) {
-  return gh(["api", "--paginate", endpoint]);
+  const pages = gh(["api", "--paginate", "--slurp", endpoint]);
+  if (Array.isArray(pages[0])) return pages.flat();
+  if (pages[0]?.check_runs) return { ...pages[0], check_runs: pages.flatMap(page => page.check_runs || []) };
+  return pages[0] || [];
+
 }
 
 function classifyAuthor(login = "") {
@@ -232,7 +236,7 @@ function collectPr(pr) {
 
 function collectReviewQueue(openPrs) {
   const { summarize } = require('../review-status');
-  const teams = gh(["api", "--paginate", "user/teams?per_page=100"]);
+  const teams = getAll("user/teams?per_page=100");
   const slugs = teams.filter(t => t.organization.login.toLowerCase() === owner.toLowerCase()).map(t => t.slug);
   // Read current open PRs and actual review records, not GitHub's delayed search index.
   return openPrs.filter(pr => pr.user?.login?.toLowerCase() !== author.toLowerCase()).map(pr => {
@@ -243,11 +247,7 @@ function collectReviewQueue(openPrs) {
 }
 
 function main() {
-  const openPrs = gh([
-    "api",
-    "--paginate",
-    `repos/${repoSlug}/pulls?state=${encodeURIComponent(state)}&per_page=100`,
-  ]);
+  const openPrs = getAll(`repos/${repoSlug}/pulls?state=${encodeURIComponent(state)}&per_page=100`);
   const prs = openPrs.filter((pr) => pr.user?.login === author);
 
   const data = {
