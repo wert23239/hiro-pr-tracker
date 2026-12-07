@@ -2,14 +2,18 @@
 set -euo pipefail
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-export HOME="/Users/clawman"
 
 ROOT="/Users/clawman/.openclaw/workspace/hiro-pr-tracker"
 cd "$ROOT"
 
-git pull --ff-only origin main
-
+# Publish failures too, so the UI cannot silently pretend stale data is fresh.
+trap 'node scripts/sync-state.js failure || true' ZERR
+node scripts/sync-state.js begin || echo "Cloud relay unavailable; continuing GitHub refresh"
 npm run refresh
+node scripts/sync-state.js success || echo "Cloud relay unavailable; continuing encrypted publication"
+trap - ZERR
+
+git pull --ff-only origin main
 
 current_hash="$(node - data/prs.json <<'NODE'
 const { createHash } = require("node:crypto");

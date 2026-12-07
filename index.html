@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Hiro PR Tracker</title>
-    <link rel="stylesheet" href="styles.css?v=20261130-reviews-fresh" />
+    <link rel="stylesheet" href="styles.css?v=20261207-review-sync" />
   </head>
   <body class="locked">
     <section class="login-panel" id="login-panel" aria-label="Password required">
@@ -26,7 +26,7 @@
         <h1>Hiro PR Tracker</h1>
       </div>
       <div class="toolbar">
-        <button class="icon-button" id="refresh-data" title="Check latest published PR data" aria-label="Check latest published PR data">Reload</button>
+        <button class="icon-button" id="refresh-data" title="Request fresh data from GitHub" aria-label="Refresh from GitHub">Refresh</button>
         <label class="toolbar-toggle">
           <input id="auto-reload" type="checkbox" />
           <span>Auto reload every minute</span>
@@ -37,14 +37,14 @@
     </header>
 
     <main>
+      <nav class="page-tabs" aria-label="Tracker pages"><a href="#prs" data-page="prs">My PRs</a><a href="#reviews" data-page="reviews">Reviews</a></nav>
       <section class="summary" id="summary" aria-live="polite"></section>
-      <section id="review-queue" class="review-queue" aria-label="My review queue"></section>
       <section class="controls" aria-label="Filters">
         <label>
           Search
           <input id="search" type="search" placeholder="PR, file, comment, failure..." />
         </label>
-        <label>
+        <label data-authored-only>
           View
           <select id="view-filter">
             <option value="all">All comments</option>
@@ -53,22 +53,24 @@
             <option value="failures">Failures only</option>
           </select>
         </label>
-        <label>
+        <label data-authored-only>
           User
           <select id="viewer">
             <option value="Alex">Alex</option>
             <option value="TJ">TJ</option>
           </select>
         </label>
-        <label class="toggle">
+        <label class="toggle" data-authored-only>
           <input id="only-actionable" type="checkbox" />
           <span>Only PRs with comments or failures</span>
         </label>
-        <label class="toggle">
+        <label class="toggle" data-authored-only>
           <input id="show-ignored" type="checkbox" />
           <span>Show ignored</span>
         </label>
       </section>
+
+      <section id="review-queue" class="review-queue" aria-label="My review queue"></section>
 
       <section class="layout">
         <nav class="pr-list" id="pr-list" aria-label="Pull requests"></nav>
@@ -80,7 +82,8 @@
       <button class="copy-button" type="button">Copy</button>
     </template>
 
-    <script src="stacks.js?v=20261130-reviews-fresh"></script>
-    <script src="app.js?v=20261130-reviews-fresh"></script>
+    <script src="sync-config.js?v=20261207-review-sync"></script>
+    <script src="stacks.js?v=20261207-review-sync"></script>
+    <script src="app.js?v=20261207-review-sync"></script>
   </body>
 </html>

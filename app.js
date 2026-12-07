@@ -7,6 +7,8 @@ const state = {
   showIgnored: false,
   autoReload: localStorage.getItem("hiro-pr-tracker-auto-reload") !== "false",
   loading: false,
+  refreshing: false,
+  sync: null,
   autoReloadTimer: null,
   viewer: localStorage.getItem("hiro-pr-tracker-viewer") || "Alex",
   ignored: new Set(),
@@ -14,10 +16,7 @@ const state = {
   lastChecked: null,
 };
 
-const supabase = {
-  url: "https://aihworyfcgstwbpzkzoy.supabase.co",
-  anonKey: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFpaHdvcnlmY2dzdHdicHprem95Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzExMjE0NzEsImV4cCI6MjA4NjY5NzQ3MX0.NrYtMgZ3D5VL-ES6iGXrmg-WEb-fRgU4AHKnLuhcTlE",
-};
+const supabase = HIRO_SYNC;
 
 const els = {
   summary: document.querySelector("#summary"),
@@ -65,8 +64,8 @@ function formatDate(value) {
 
 function setReloading(loading) {
   state.loading = loading;
-  els.reload.disabled = loading;
-  els.reload.textContent = loading ? "Loading..." : "Reload";
+  els.reload.disabled = loading || state.refreshing;
+  els.reload.textContent = loading ? "Loading..." : state.refreshing ? "Refreshing…" : "Refresh";
 }
 
 function setReloadStatus(message) {
@@ -355,7 +354,7 @@ function renderComments(title, comments) {
 }
 
 function renderReviewQueue() {
-  const queue = state.data.reviewQueue;
+  const queue = state.data.reviewQueue?.filter(pr => (!pr.state || pr.state === "open") && !pr.mergedAt);
   const section = document.querySelector("#review-queue");
   if (!queue) {
     section.innerHTML = "<h2>Awaiting my review</h2><p>Review queue unavailable in this snapshot. Reload after the next publisher update.</p>";
@@ -368,6 +367,7 @@ function renderReviewQueue() {
     return `<div><h2>${heading} <span class="review-count">${all.length}</span></h2>${rows.length ? rows.map(pr => `
       <a class="review-row" href="${escapeHtml(pr.url)}" target="_blank" rel="noopener noreferrer">
         <strong>#${pr.number} · ${escapeHtml(pr.title)}</strong>
+        <span class="review-status">${pr.status === 'awaiting_review' ? (pr.requestedAgain ? 'Review requested again' : 'Awaiting your review') : 'Review submitted'}${pr.review ? ` · ${escapeHtml(({APPROVED:'Approved',CHANGES_REQUESTED:'Changes requested',COMMENTED:'Commented'})[pr.review.state] || pr.review.state)} · ${escapeHtml(formatDate(pr.review.submittedAt))}` : ''}</span>
         <span>${escapeHtml(pr.author)}${pr.draft ? " · Draft" : ""} · Open on GitHub ↗</span>
       </a>`).join("") : `<p>${all.length ? "No reviews match your search." : empty}</p>`}</div>`;
   }
@@ -376,7 +376,23 @@ function renderReviewQueue() {
     + group("reviewed_open", "Reviewed · not merged yet", "No previously reviewed PRs still open.");
 }
 
+function renderPage() {
+  const reviews = location.hash === '#reviews';
+  document.querySelector('#review-queue').hidden = !reviews;
+  document.querySelector('#summary').hidden = reviews;
+  document.querySelector('.layout').hidden = reviews;
+  document.querySelectorAll('[data-authored-only]').forEach(el => el.hidden = reviews);
+  document.querySelectorAll('[data-page]').forEach(el => {
+    if ((el.dataset.page === 'reviews') === reviews) el.setAttribute('aria-current', 'page');
+    else el.removeAttribute('aria-current');
+  });
+  els.search.placeholder = reviews ? 'PR number, title, author…' : 'PR, file, comment, failure…';
+}
+window.addEventListener('hashchange', renderPage);
+renderPage();
+
 function render() {
+  renderPage();
   renderReviewQueue();
   const prs = state.data.prs.filter(matchesPr);
   renderSummary(state.data.prs);
@@ -498,17 +514,24 @@ async function fetchWithTimeout(url, options = {}) {
 }
 
 async function fetchSnapshot() {
+  state.sync = null;
   // Raw serves the encrypted commit directly, without waiting for Pages deployment.
   const urls = [
     `https://raw.githubusercontent.com/wert23239/hiro-pr-tracker/main/data/prs.enc.json?ts=${Date.now()}`,
     `data/prs.enc.json?ts=${Date.now()}`,
   ];
-  const results = await Promise.allSettled(urls.map(async (url) => {
+  const cloud = fetchWithTimeout(`${supabase.url}/rest/v1/book_state?key=eq.hiro-pr-tracker-sync-v1&select=state`, {headers:{apikey:supabase.anonKey,Authorization:`Bearer ${supabase.anonKey}`}}).then(async response => {
+    if (!response.ok) throw Error(`Cloud sync HTTP ${response.status}`);
+    const sync = (await response.json())[0]?.state;
+    state.sync = sync || null;
+    return sync?.snapshot || null;
+  });
+  const results = await Promise.allSettled([...urls.map(async (url) => {
     const response = await fetchWithTimeout(url);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return response.json();
-  }));
-  const payloads = results.filter(result => result.status === "fulfilled").map(result => result.value);
+  }), cloud]);
+  const payloads = results.filter(result => result.status === "fulfilled").map(result => result.value).filter(Boolean);
   if (!payloads.length) throw new Error("Published PR snapshots are unavailable");
   return payloads;
 }
@@ -534,7 +557,8 @@ async function loadData(password, { flash = false } = {}) {
       ? previousSelected : state.data.prs[0]?.number || null;
     render();
     const age = Date.now() - new Date(next.generatedAt).getTime();
-    setReloadStatus(`Checked ${state.lastChecked.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })} · ${changed ? "Updated" : "No PR changes"} · Snapshot ${formatDate(next.generatedAt)}${age > 15 * 60000 ? " · Snapshot may be stale; publisher runs on Mac" : ""}${ignores ? ` · ${ignores}` : ""}`);
+    const warning = state.sync?.status === 'error' ? ' · GitHub sync failed — reconnect GitHub; showing last successful data' : '';
+    setReloadStatus(`Checked ${state.lastChecked.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })} · ${changed ? "Updated" : "No PR changes"} · Snapshot ${formatDate(next.generatedAt)}${age > 15 * 60000 ? " · Snapshot may be stale; publisher runs on Mac" : ""}${ignores ? ` · ${ignores}` : ""}${warning}`);
     if (flash) flashUpdated();
   } catch (error) {
     setReloadStatus(`Reload failed: ${error.message}. Showing previous data; retry available.`);
@@ -612,14 +636,41 @@ els.autoReload.addEventListener("change", (event) => {
   syncAutoReload();
 });
 
-els.reload.addEventListener("click", () => {
-  const password = sessionStorage.getItem("hiro-pr-tracker-password") || els.password.value;
+async function refreshFromGitHub() {
+  if (state.loading || state.refreshing) return;
+  const password = sessionStorage.getItem('hiro-pr-tracker-password');
   if (!password) return;
-  loadData(password, { flash: true }).catch((error) => {
-    setReloadStatus(`Reload failed: ${error.message}. Showing previous data; retry available.`);
+  state.refreshing = true;
+  setReloading(false);
+  const id = crypto.randomUUID();
+  try {
+    const response = await fetchWithTimeout(`${supabase.url}/rest/v1/book_state?on_conflict=key`, {
+      method:'POST', headers:{apikey:supabase.anonKey,Authorization:`Bearer ${supabase.anonKey}`,'Content-Type':'application/json',Prefer:'resolution=merge-duplicates,return=minimal'},
+      body:JSON.stringify({key:'hiro-pr-tracker-refresh-v1',state:{id,requestedAt:new Date().toISOString()},updated_at:new Date().toISOString()})
+    });
+    if (!response.ok) throw Error(`Refresh request HTTP ${response.status}`);
+    const requestedAt = Date.now();
+    setReloadStatus('Refresh requested · waiting for GitHub sync…');
+    while (Date.now() - requestedAt < 150000) {
+      await loadData(password, {flash:true});
+      if (state.sync?.status === 'error') throw Error('GitHub connection failed. Reconnect GitHub to update PRs.');
+      // A sync that started after this request also satisfies concurrent refreshes.
+      if (state.sync?.completedRequestId === id || (state.sync?.checkedAt && Date.parse(state.sync.checkedAt) > requestedAt && Date.parse(state.data.generatedAt) > requestedAt)) {
+        setReloadStatus(`Updated from GitHub · ${formatDate(state.sync.checkedAt)}`);
+        return;
+      }
+      setReloadStatus('Refresh requested · waiting for GitHub sync…');
+      await new Promise(resolve => window.setTimeout(resolve, 4000));
+    }
+    throw Error('GitHub sync has not finished yet. Keeping your previous data; try again shortly.');
+  } catch(error) {
+    setReloadStatus(`Refresh failed: ${error.message}`);
+  } finally {
+    state.refreshing = false;
     setReloading(false);
-  });
-});
+  }
+}
+els.reload.addEventListener('click', refreshFromGitHub);
 
 els.loginForm.addEventListener("submit", async (event) => {
   event.preventDefault();

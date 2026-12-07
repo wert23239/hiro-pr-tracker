@@ -550,3 +550,11 @@ pre {
 .review-row { display: flex; flex-direction: column; gap: 4px; padding: 12px 0; border-top: 1px solid var(--line); color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
 .review-row:hover strong { color: var(--green); text-decoration: underline; }
 .review-row span, .review-queue p { color: var(--muted); }
+
+[hidden] { display: none !important; }
+.page-tabs { display: flex; gap: 8px; margin-bottom: 18px; border-bottom: 1px solid var(--line); }
+.page-tabs a { padding: 12px 18px; text-decoration: none; color: var(--muted); font-weight: 700; }
+.page-tabs a[aria-current="page"] { color: var(--green); border-bottom: 3px solid var(--green); }
+.review-status { color: var(--green) !important; font-weight: 700; }
+.review-queue { margin-top: 18px; }
+.reload-status { overflow-wrap: anywhere; }

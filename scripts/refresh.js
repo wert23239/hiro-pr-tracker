@@ -17,6 +17,7 @@ function gh(args) {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     maxBuffer: 1024 * 1024 * 30,
+    timeout: 45000,
   });
   return out.trim() ? JSON.parse(out) : null;
 }
@@ -28,6 +29,7 @@ function ghText(args) {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       maxBuffer: 1024 * 1024 * 30,
+    timeout: 45000,
     }).trim();
   } catch (error) {
     return "";
@@ -228,43 +230,32 @@ function collectPr(pr) {
   };
 }
 
-function collectReviewQueue() {
-  // Fail the snapshot rather than quietly publish an incomplete review queue.
-  function search(qualifier) {
-    const pages = gh(["api", "--paginate", "--slurp", "-X", "GET", "search/issues",
-      "-f", `q=repo:${repoSlug} is:pr is:open ${qualifier}`, "-f", "per_page=100"]);
-    if (pages.some(page => page.incomplete_results || page.total_count > 1000)) {
-      throw new Error("GitHub review search was incomplete");
-    }
-    return pages.flatMap(page => page.items || []);
-  }
-  const requested = new Map(search(`review-requested:${author}`).map(pr => [pr.number, pr]));
+function collectReviewQueue(openPrs) {
+  const { summarize } = require('../review-status');
   const teams = gh(["api", "--paginate", "user/teams?per_page=100"]);
-  for (const team of teams.filter(team => team.organization.login.toLowerCase() === owner.toLowerCase())) {
-    for (const pr of search(`team-review-requested:${owner}/${team.slug}`)) requested.set(pr.number, pr);
-  }
-  const reviewed = search(`reviewed-by:${author}`);
-  const all = new Map([...reviewed.map(pr => [pr.number, pr]), ...requested]);
-  return [...all.values()].filter(pr => pr.user?.login !== author).map(pr => ({
-    number: pr.number, title: pr.title, url: pr.html_url,
-    author: pr.user?.login || "", draft: Boolean(pr.draft), updatedAt: pr.updated_at,
-    status: requested.has(pr.number) ? "awaiting_review" : "reviewed_open",
-  })).sort((a, b) => Number(b.status === "awaiting_review") - Number(a.status === "awaiting_review") || new Date(b.updatedAt) - new Date(a.updatedAt));
+  const slugs = teams.filter(t => t.organization.login.toLowerCase() === owner.toLowerCase()).map(t => t.slug);
+  // Read current open PRs and actual review records, not GitHub's delayed search index.
+  return openPrs.filter(pr => pr.user?.login?.toLowerCase() !== author.toLowerCase()).map(pr => {
+    const reviews = getAll(`repos/${repoSlug}/pulls/${pr.number}/reviews?per_page=100`);
+    const events = getAll(`repos/${repoSlug}/issues/${pr.number}/timeline?per_page=100`);
+    return summarize(pr, reviews, events, author, slugs);
+  }).filter(Boolean).sort((a,b) => Number(b.status === "awaiting_review") - Number(a.status === "awaiting_review") || new Date(b.updatedAt) - new Date(a.updatedAt));
 }
 
 function main() {
-  const prs = gh([
+  const openPrs = gh([
     "api",
     "--paginate",
     `repos/${repoSlug}/pulls?state=${encodeURIComponent(state)}&per_page=100`,
-  ]).filter((pr) => pr.user?.login === author);
+  ]);
+  const prs = openPrs.filter((pr) => pr.user?.login === author);
 
   const data = {
     generatedAt: new Date().toISOString(),
     repo: repoSlug,
     author,
     state,
-    reviewQueue: collectReviewQueue(),
+    reviewQueue: collectReviewQueue(openPrs.filter(pr => pr.state === "open" && !pr.merged_at)),
     prs: prs.map(collectPr),
   };
 

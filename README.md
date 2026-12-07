@@ -29,7 +29,7 @@ HIRO_PR_STATE=all npm run refresh
 ## Stacks and reload
 
 - Cards are grouped base-first when one tracked PR targets another tracked PR's head branch in the same repository. Siblings stay together; shared dev targets alone do not create a stack. Only open authored PRs in this tracker are grouped.
-- Reload checks the newest encrypted snapshot directly from the tracker repository (falling back to Pages). It does not call the company GitHub API from the browser. The Mac publisher fetches GitHub in the background; publishing/network delays still apply.
+- Refresh submits a shared request and waits for a fresh GitHub sync (up to 150 seconds). The publisher runs every minute on the Mac. Encrypted snapshots and sync health are relayed through namespaced Supabase `book_state` rows (`hiro-pr-tracker-sync-v1`, `hiro-pr-tracker-refresh-v1`), avoiding Pages deployment lag. Raw and Pages remain fallback sources; the browser selects the newest successfully decrypted snapshot. No GitHub token or plaintext PR data is shipped to Supabase or the browser. A disconnected/sleeping Mac or invalid GitHub login is reported, not treated as a successful refresh.
 - The toolbar separates the time checked from the snapshot time and reports unchanged data, errors, and old snapshots. Ignore-sync outages do not block PR reloads. Auto reload runs every 60 seconds while active and catches up when returning to a suspended tab.
 - Run `node --test tests/stacks.test.js` for dependency grouping regressions.
 
@@ -37,4 +37,6 @@ HIRO_PR_STATE=all npm run refresh
 
 ## My review queue
 
-The top section lists open PRs requested from `HIRO_AUTHOR` (including their GitHub teams), followed by PRs they previously reviewed that are still open. Re-requested reviews return to Awaiting my review; merged/closed and self-authored PRs are excluded. Direct links open GitHub. The section uses the same encrypted snapshot and background publisher, and search filters its rows independently of authored-PR actionability filters. Team/search API failures abort refresh rather than silently publishing partial results.
+The dedicated Reviews tab (`#reviews`) lists current open PRs requested from `HIRO_AUTHOR` (including their GitHub teams), followed by PRs they already reviewed that remain open. Submitted reviews show Approved, Changes requested, or Commented, with their submission time. Team requests remaining on GitHub do not erase the user's completed review; an actual later re-request returns the PR to Awaiting review, retaining its previous submission. The collector reads current open PRs, submitted reviews, and review-request timeline events rather than relying on stale search indexing. Merged/closed/self-authored PRs are excluded. Tabs deep-link and survive reload. Direct links open GitHub for review submission; this tracker reflects that submission on sync and does not submit GitHub reviews itself.
+
+Checks: `node --test tests/*.test.js`. Publisher errors are written to the cloud relay without replacing the last successful encrypted snapshot. Relay outages do not prevent normal encrypted GitHub publication.
