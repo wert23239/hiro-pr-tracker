@@ -3,6 +3,11 @@ set -euo pipefail
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
+# Use the official GitHub CLI's operator login for the unattended publisher.
+# Agent-managed OAuth credentials are a different app and may lack org access.
+unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+export GH_CONFIG_DIR="${HIRO_GH_CONFIG_DIR:-/Users/clawman/.config/gh}"
+
 ROOT="/Users/clawman/.openclaw/workspace/hiro-pr-tracker"
 cd "$ROOT"
 

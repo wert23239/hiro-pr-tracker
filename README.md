@@ -28,6 +28,8 @@ HIRO_PR_STATE=all npm run refresh
 
 ## Stacks and reload
 
+The scheduled publisher uses the official GitHub CLI login in `~/.config/gh`, not the agent's separate managed OAuth app. GitHub documents GitHub CLI as a privileged OAuth app supported with organization OAuth-app restrictions. Authenticate that login with `env -u GH_TOKEN -u GITHUB_TOKEN GH_CONFIG_DIR="$HOME/.config/gh" gh auth login --hostname github.com --git-protocol https --web`. `HIRO_GH_CONFIG_DIR` can select another operator CLI configuration. This does not bypass repository permissions or separate SSO requirements.
+
 - Cards are grouped base-first when one tracked PR targets another tracked PR's head branch in the same repository. Siblings stay together; shared dev targets alone do not create a stack. Only open authored PRs in this tracker are grouped.
 - Refresh submits a shared request and waits for a fresh GitHub sync (up to 150 seconds). The publisher runs every minute on the Mac. Encrypted snapshots and sync health are relayed through namespaced Supabase `book_state` rows (`hiro-pr-tracker-sync-v1`, `hiro-pr-tracker-refresh-v1`), avoiding Pages deployment lag. Raw and Pages remain fallback sources; the browser selects the newest successfully decrypted snapshot. No GitHub token or plaintext PR data is shipped to Supabase or the browser. A disconnected/sleeping Mac or invalid GitHub login is reported, not treated as a successful refresh.
 - The toolbar separates the time checked from the snapshot time and reports unchanged data, errors, and old snapshots. Ignore-sync outages do not block PR reloads. Auto reload runs every 60 seconds while active and catches up when returning to a suspended tab.
