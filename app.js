@@ -557,7 +557,7 @@ async function loadData(password, { flash = false } = {}) {
       ? previousSelected : state.data.prs[0]?.number || null;
     render();
     const age = Date.now() - new Date(next.generatedAt).getTime();
-    const warning = state.sync?.status === 'error' ? ' · GitHub sync failed — reconnect GitHub; showing last successful data' : '';
+    const warning = state.sync?.status === 'error' ? ' · GitHub sync failed — check login and organization app access; showing last successful data' : '';
     setReloadStatus(`Checked ${state.lastChecked.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })} · ${changed ? "Updated" : "No PR changes"} · Snapshot ${formatDate(next.generatedAt)}${age > 15 * 60000 ? " · Snapshot may be stale; publisher runs on Mac" : ""}${ignores ? ` · ${ignores}` : ""}${warning}`);
     if (flash) flashUpdated();
   } catch (error) {
@@ -653,7 +653,7 @@ async function refreshFromGitHub() {
     setReloadStatus('Refresh requested · waiting for GitHub sync…');
     while (Date.now() - requestedAt < 150000) {
       await loadData(password, {flash:true});
-      if (state.sync?.status === 'error') throw Error('GitHub connection failed. Reconnect GitHub to update PRs.');
+      if (state.sync?.status === 'error') throw Error('GitHub sync failed. Check login and organization app access to update PRs.');
       // A sync that started after this request also satisfies concurrent refreshes.
       if (state.sync?.completedRequestId === id || (state.sync?.checkedAt && Date.parse(state.sync.checkedAt) > requestedAt && Date.parse(state.data.generatedAt) > requestedAt)) {
         setReloadStatus(`Updated from GitHub · ${formatDate(state.sync.checkedAt)}`);
