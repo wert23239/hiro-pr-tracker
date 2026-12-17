@@ -510,29 +510,42 @@ async function setIgnored({ key, type, prNumber, ignored }) {
 }
 
 async function fetchWithTimeout(url, options = {}) {
-  return fetch(url, { ...options, cache: "no-store", signal: AbortSignal.timeout(20000) });
+  return fetch(url, { cache: "no-store", signal: AbortSignal.timeout(20000), ...options });
+}
+
+async function readCloudSync({ metadataOnly = false } = {}) {
+  const select = metadataOnly ? 'state->status,state->checkedAt,state->completedRequestId,state->startedAt,state->error,state->failedRequestId,state->failedAt' : 'state';
+  const response = await fetchWithTimeout(`${supabase.url}/rest/v1/book_state?key=eq.hiro-pr-tracker-sync-v1&select=${select}`, {
+    headers: { apikey: supabase.anonKey, Authorization: `Bearer ${supabase.anonKey}` },
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok) throw Error(`Cloud sync HTTP ${response.status}`);
+  const row = (await response.json())[0];
+  return metadataOnly ? row : row?.state;
 }
 
 async function fetchSnapshot() {
   state.sync = null;
-  // Raw serves the encrypted commit directly, without waiting for Pages deployment.
+  let cloudSnapshot = null;
+  // The relay is updated before git publication; healthy refreshes never wait
+  // for a slower Raw/Pages fallback or download the same snapshot three times.
+  try {
+    const sync = await readCloudSync();
+    state.sync = sync || null;
+    cloudSnapshot = sync?.snapshot || null;
+    if (cloudSnapshot && ["ready", "syncing"].includes(sync.status) && Date.now() - Date.parse(sync.checkedAt) < 180000) return [cloudSnapshot];
+  } catch {}
   const urls = [
     `https://raw.githubusercontent.com/wert23239/hiro-pr-tracker/main/data/prs.enc.json?ts=${Date.now()}`,
     `data/prs.enc.json?ts=${Date.now()}`,
   ];
-  const cloud = fetchWithTimeout(`${supabase.url}/rest/v1/book_state?key=eq.hiro-pr-tracker-sync-v1&select=state`, {headers:{apikey:supabase.anonKey,Authorization:`Bearer ${supabase.anonKey}`}}).then(async response => {
-    if (!response.ok) throw Error(`Cloud sync HTTP ${response.status}`);
-    const sync = (await response.json())[0]?.state;
-    state.sync = sync || null;
-    return sync?.snapshot || null;
-  });
-  const results = await Promise.allSettled([...urls.map(async (url) => {
+  const results = await Promise.allSettled(urls.map(async url => {
     const response = await fetchWithTimeout(url);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) throw Error(`HTTP ${response.status}`);
     return response.json();
-  }), cloud]);
-  const payloads = results.filter(result => result.status === "fulfilled").map(result => result.value).filter(Boolean);
-  if (!payloads.length) throw new Error("Published PR snapshots are unavailable");
+  }));
+  const payloads = [cloudSnapshot, ...results.filter(result => result.status === "fulfilled").map(result => result.value)].filter(Boolean);
+  if (!payloads.length) throw Error("Published PR snapshots are unavailable");
   return payloads;
 }
 
@@ -650,17 +663,33 @@ async function refreshFromGitHub() {
     });
     if (!response.ok) throw Error(`Refresh request HTTP ${response.status}`);
     const requestedAt = Date.now();
+    // The persisted request survives a missed broadcast or a disconnected Mac.
+    // Broadcasting contains only a random request ID, never PR data or a token.
+    fetchWithTimeout(`${supabase.url}/realtime/v1/api/broadcast`, {
+      method: 'POST', signal: AbortSignal.timeout(3000),
+      headers: { apikey: supabase.anonKey, Authorization: `Bearer ${supabase.anonKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: [{ topic: 'hiro-pr-tracker-refresh-v1', event: 'refresh', payload: { id } }] }),
+    }).catch(() => {});
     setReloadStatus('Refresh requested · waiting for GitHub sync…');
     while (Date.now() - requestedAt < 150000) {
-      await loadData(password, {flash:true});
-      if (state.sync?.status === 'error') throw Error('GitHub sync failed. Check login and organization app access to update PRs.');
-      // A sync that started after this request also satisfies concurrent refreshes.
-      if (state.sync?.completedRequestId === id || (state.sync?.checkedAt && Date.parse(state.sync.checkedAt) > requestedAt && Date.parse(state.data.generatedAt) > requestedAt)) {
-        setReloadStatus(`Updated from GitHub · ${formatDate(state.sync.checkedAt)}`);
-        return;
+      let sync;
+      try { sync = await readCloudSync({ metadataOnly: true }); } catch {
+        setReloadStatus('Waiting for refresh connection…');
+        await new Promise(resolve => window.setTimeout(resolve, 2000));
+        continue;
       }
-      setReloadStatus('Refresh requested · waiting for GitHub sync…');
-      await new Promise(resolve => window.setTimeout(resolve, 4000));
+      const completed = sync?.completedRequestId === id || (sync?.checkedAt && Date.parse(sync.checkedAt) > requestedAt);
+      if (completed) {
+        await loadData(password, { flash: true });
+        // Never claim success if loading fell back to an older snapshot.
+        if (Date.parse(state.data?.generatedAt) > requestedAt || state.sync?.completedRequestId === id) {
+          setReloadStatus(`Updated from GitHub · ${formatDate(sync.checkedAt)}`);
+          return;
+        }
+      }
+      if (sync?.status === 'error' && (sync.failedRequestId === id || Date.parse(sync.failedAt) > requestedAt)) throw Error('GitHub sync failed. Check login and organization app access to update PRs.');
+      setReloadStatus(sync?.status === 'syncing' ? 'Refreshing from GitHub…' : 'Refresh requested · waiting for GitHub sync…');
+      await new Promise(resolve => window.setTimeout(resolve, 2000));
     }
     throw Error('GitHub sync has not finished yet. Keeping your previous data; try again shortly.');
   } catch(error) {

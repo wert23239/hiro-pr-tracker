@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
-const { execFileSync } = require("node:child_process");
-const { mkdirSync, writeFileSync } = require("node:fs");
+const { execFile } = require("node:child_process");
+const { promisify } = require("node:util");
+const { mkdirSync, readFileSync, writeFileSync, renameSync } = require("node:fs");
 const path = require("node:path");
 
 const owner = process.env.HIRO_OWNER || "KouperHealth";
@@ -11,46 +12,51 @@ const state = process.env.HIRO_PR_STATE || "open";
 const repoSlug = `${owner}/${repo}`;
 const root = path.resolve(__dirname, "..");
 
-function gh(args) {
-  const out = execFileSync("gh", args, {
-    cwd: root,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    maxBuffer: 1024 * 1024 * 30,
-    timeout: 45000,
-  });
-  return out.trim() ? JSON.parse(out) : null;
-}
-
-function ghText(args) {
+// Bound all GitHub subprocesses, including nested per-PR requests.
+const exec = promisify(execFile);
+const concurrency = Math.max(1, Math.min(8, Number(process.env.HIRO_GH_CONCURRENCY) || 6));
+let active = 0;
+const waiting = [];
+async function ghOutput(args) {
+  if (active >= concurrency) await new Promise(resolve => waiting.push(resolve));
+  else active++;
   try {
-    return execFileSync("gh", args, {
-      cwd: root,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      maxBuffer: 1024 * 1024 * 30,
-    timeout: 45000,
-    }).trim();
-  } catch (error) {
-    return "";
+    const { stdout } = await exec("gh", args, {
+      cwd: root, encoding: "utf8", maxBuffer: 1024 * 1024 * 30, timeout: 45000,
+    });
+    return stdout.trim();
+  } finally {
+    // Transfer the permit directly; a new caller cannot steal a queued slot.
+    if (waiting.length) waiting.shift()();
+    else active--;
   }
 }
-
+async function gh(args) {
+  const out = await ghOutput(args);
+  return out ? JSON.parse(out) : null;
+}
+async function ghText(args) {
+  try { return await ghOutput(args); } catch { return ""; }
+}
 function ghGraphql(query, fields = {}) {
   const args = ["api", "graphql", "-f", `query=${query}`];
-  for (const [key, value] of Object.entries(fields)) {
-    args.push("-F", `${key}=${value}`);
-  }
+  for (const [key, value] of Object.entries(fields)) args.push("-F", `${key}=${value}`);
   return gh(args);
 }
-
-function getAll(endpoint) {
-  const pages = gh(["api", "--paginate", "--slurp", endpoint]);
+async function getAll(endpoint) {
+  const pages = await gh(["api", "--paginate", "--slurp", endpoint]);
   if (Array.isArray(pages[0])) return pages.flat();
   if (pages[0]?.check_runs) return { ...pages[0], check_runs: pages.flatMap(page => page.check_runs || []) };
   return pages[0] || [];
-
 }
+
+// Completed Actions logs are immutable for a check-run ID/completion pair.
+// Keep the cache local; never cache live review/merge state or incomplete logs.
+const logCacheFile = path.join(root, "data/failure-log-cache.json");
+let previousLogs = {};
+try { previousLogs = JSON.parse(readFileSync(logCacheFile, "utf8")); } catch {}
+const nextLogs = {};
+const logRequests = new Map();
 
 function classifyAuthor(login = "") {
   const normalized = login.toLowerCase();
@@ -81,12 +87,18 @@ function markdownComment(comment, type) {
   };
 }
 
-function failureLog(run) {
-  if (!run.details_url) return "";
-  const match = run.details_url.match(/\/actions\/runs\/(\d+)/);
+async function failureLog(run) {
+  const match = run.details_url?.match(/\/actions\/runs\/(\d+)/);
   if (!match) return "";
-  const log = ghText(["run", "view", match[1], "--repo", repoSlug, "--log-failed"]);
-  return log.length > 60000 ? "[Showing the last 60,000 characters; full log is available on GitHub.]\n" + log.slice(-60000) : log;
+  const key = `${run.id}:${run.completed_at}:${run.conclusion}`;
+  if (run.status === "completed" && previousLogs[key]) return nextLogs[key] = previousLogs[key];
+  // Multiple failed checks can refer to the same Actions run.
+  const runKey = `${match[1]}:${run.completed_at}`;
+  if (!logRequests.has(runKey)) logRequests.set(runKey, ghText(["run", "view", match[1], "--repo", repoSlug, "--log-failed"]));
+  let log = await logRequests.get(runKey);
+  if (log.length > 60000) log = "[Showing the last 60,000 characters; full log is available on GitHub.]\n" + log.slice(-60000);
+  if (run.status === "completed" && log) nextLogs[key] = log;
+  return log;
 }
 
 function reviewSummary(review) {
@@ -111,7 +123,7 @@ function uniqueBy(items, keyFn) {
   });
 }
 
-function currentReviewCommentIds(pullRequestId) {
+async function currentReviewCommentIds(pullRequestId) {
   const query = `
     query($pullRequestId: ID!, $after: String) {
       node(id: $pullRequestId) {
@@ -140,7 +152,7 @@ function currentReviewCommentIds(pullRequestId) {
   let after = "";
 
   do {
-    const result = ghGraphql(query, {
+    const result = await ghGraphql(query, {
       pullRequestId,
       after,
     });
@@ -163,13 +175,16 @@ function currentReviewCommentIds(pullRequestId) {
   return { visible, unresolved };
 }
 
-function collectPr(pr) {
+async function collectPr(pr) {
   const number = pr.number;
-  const reviewComments = getAll(`repos/${repoSlug}/pulls/${number}/comments?per_page=100`) || [];
-  const reviews = getAll(`repos/${repoSlug}/pulls/${number}/reviews?per_page=100`) || [];
-  const checkRuns = getAll(`repos/${repoSlug}/commits/${pr.head.sha}/check-runs?per_page=100`)?.check_runs || [];
-  const combinedStatus = gh(["api", `repos/${repoSlug}/commits/${pr.head.sha}/status`]);
-  const currentReviewComments = currentReviewCommentIds(pr.node_id);
+  const [reviewComments, reviews, checks, combinedStatus, currentReviewComments] = await Promise.all([
+    getAll(`repos/${repoSlug}/pulls/${number}/comments?per_page=100`),
+    getAll(`repos/${repoSlug}/pulls/${number}/reviews?per_page=100`),
+    getAll(`repos/${repoSlug}/commits/${pr.head.sha}/check-runs?per_page=100`),
+    gh(["api", `repos/${repoSlug}/commits/${pr.head.sha}/status`]),
+    currentReviewCommentIds(pr.node_id),
+  ]);
+  const checkRuns = checks?.check_runs || [];
 
   const comments = uniqueBy(
     [
@@ -183,9 +198,9 @@ function collectPr(pr) {
     (comment) => comment.id
   ).sort((a, b) => new Date(b.updatedAt || b.createdAt) - new Date(a.updatedAt || a.createdAt));
 
-  const failedRuns = checkRuns
+  const failedRuns = await Promise.all(checkRuns
     .filter((run) => ["failure", "timed_out", "cancelled", "action_required"].includes(run.conclusion))
-    .map((run) => ({
+    .map(async (run) => ({
       id: run.id,
       name: run.name,
       status: run.status,
@@ -195,9 +210,9 @@ function collectPr(pr) {
       url: run.html_url || run.details_url || "",
       detailsUrl: run.details_url || "",
       app: run.app?.name || "",
-      log: failureLog(run),
+      log: await failureLog(run),
       isPresubmit: /pre.?submit|presubmit|pre.?commit|lint|test|typecheck|build|ci/i.test(run.name),
-    }));
+    })));
 
   const statuses = (combinedStatus.statuses || [])
     .filter((statusItem) => ["failure", "error"].includes(statusItem.state))
@@ -234,36 +249,36 @@ function collectPr(pr) {
   };
 }
 
-function collectReviewQueue(openPrs) {
+async function collectReviewQueue(openPrs) {
   const { summarize } = require('../review-status');
-  const teams = getAll("user/teams?per_page=100");
+  const teams = await getAll("user/teams?per_page=100");
   const slugs = teams.filter(t => t.organization.login.toLowerCase() === owner.toLowerCase()).map(t => t.slug);
-  // Read current open PRs and actual review records, not GitHub's delayed search index.
-  return openPrs.filter(pr => pr.user?.login?.toLowerCase() !== author.toLowerCase()).map(pr => {
-    const reviews = getAll(`repos/${repoSlug}/pulls/${pr.number}/reviews?per_page=100`);
-    const events = getAll(`repos/${repoSlug}/issues/${pr.number}/timeline?per_page=100`);
+  // Always read current reviews; PR.updated_at alone cannot invalidate reviews.
+  const rows = await Promise.all(openPrs.filter(pr => pr.user?.login?.toLowerCase() !== author.toLowerCase()).map(async pr => {
+    const reviews = await getAll(`repos/${repoSlug}/pulls/${pr.number}/reviews?per_page=100`);
+    if (!summarize(pr, reviews, [], author, slugs)) return null;
+    const events = await getAll(`repos/${repoSlug}/issues/${pr.number}/timeline?per_page=100`);
     return summarize(pr, reviews, events, author, slugs);
-  }).filter(Boolean).sort((a,b) => Number(b.status === "awaiting_review") - Number(a.status === "awaiting_review") || new Date(b.updatedAt) - new Date(a.updatedAt));
+  }));
+  return rows.filter(Boolean).sort((a,b) => Number(b.status === "awaiting_review") - Number(a.status === "awaiting_review") || new Date(b.updatedAt) - new Date(a.updatedAt));
 }
 
-function main() {
-  const openPrs = getAll(`repos/${repoSlug}/pulls?state=${encodeURIComponent(state)}&per_page=100`);
-  const prs = openPrs.filter((pr) => pr.user?.login === author);
-
-  const data = {
-    generatedAt: new Date().toISOString(),
-    repo: repoSlug,
-    author,
-    state,
-    reviewQueue: collectReviewQueue(openPrs.filter(pr => pr.state === "open" && !pr.merged_at)),
-    prs: prs.map(collectPr),
-  };
-
+async function main() {
+  const started = Date.now();
+  const openPrs = await getAll(`repos/${repoSlug}/pulls?state=${encodeURIComponent(state)}&per_page=100`);
+  const prs = openPrs.filter(pr => pr.user?.login?.toLowerCase() === author.toLowerCase());
+  const [reviewQueue, collected] = await Promise.all([
+    collectReviewQueue(openPrs.filter(pr => pr.state === "open" && !pr.merged_at)),
+    Promise.all(prs.map(collectPr)),
+  ]);
+  const data = { generatedAt: new Date().toISOString(), repo: repoSlug, author, state, reviewQueue, prs: collected };
   mkdirSync(path.join(root, "data"), { recursive: true });
-  writeFileSync(path.join(root, "data", "prs.json"), `${JSON.stringify(data, null, 2)}\n`);
-  console.log(
-    `Wrote ${data.prs.length} PRs, ${data.prs.reduce((sum, pr) => sum + pr.comments.length, 0)} comments, ${data.prs.reduce((sum, pr) => sum + pr.failures.length, 0)} failures.`
-  );
+  // Do not expose partial collection if any request failed.
+  const output = path.join(root, "data/prs.json");
+  writeFileSync(output + ".tmp", `${JSON.stringify(data, null, 2)}\n`);
+  renameSync(output + ".tmp", output);
+  writeFileSync(logCacheFile, JSON.stringify(nextLogs));
+  console.log(`Wrote ${data.prs.length} PRs, ${data.prs.reduce((sum, pr) => sum + pr.comments.length, 0)} comments, ${data.prs.reduce((sum, pr) => sum + pr.failures.length, 0)} failures in ${((Date.now() - started) / 1000).toFixed(1)}s.`);
 }
 
-main();
+main().catch(error => { console.error(error.message); process.exitCode = 1; });

@@ -3,3 +3,6 @@ node_modules/
 .DS_Store
 
 data/sync-run.json
+
+data/failure-log-cache.json
+data/prs.json.tmp
