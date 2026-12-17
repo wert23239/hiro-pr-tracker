@@ -678,11 +678,11 @@ async function refreshFromGitHub() {
         await new Promise(resolve => window.setTimeout(resolve, 2000));
         continue;
       }
-      const completed = sync?.completedRequestId === id || (sync?.checkedAt && Date.parse(sync.checkedAt) > requestedAt);
+      const completed = sync?.completedRequestId === id || (Date.parse(sync?.startedAt) > requestedAt && Date.parse(sync?.checkedAt) >= Date.parse(sync?.startedAt));
       if (completed) {
         await loadData(password, { flash: true });
         // Never claim success if loading fell back to an older snapshot.
-        if (Date.parse(state.data?.generatedAt) > requestedAt || state.sync?.completedRequestId === id) {
+        if (state.sync?.completedRequestId === id || (Date.parse(state.sync?.startedAt) > requestedAt && Date.parse(state.sync?.checkedAt) >= Date.parse(state.sync?.startedAt) && Date.parse(state.data?.generatedAt) > requestedAt)) {
           setReloadStatus(`Updated from GitHub · ${formatDate(sync.checkedAt)}`);
           return;
         }

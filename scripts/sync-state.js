@@ -25,7 +25,7 @@ async function main(mode) {
     let run = {}; try {run=JSON.parse(readFileSync(runFile))} catch {}
     if (mode === 'success') {
       const plaintext = readFileSync(path.join(__dirname,'../data/prs.json'));
-      await write({status:'ready',checkedAt:now,completedRequestId:run.requestId || null,snapshot:encryptData(plaintext),error:null});
+      await write({status:'ready',startedAt:run.startedAt || null,checkedAt:now,completedRequestId:run.requestId || null,snapshot:encryptData(plaintext),error:null});
     } else {
       await write({...previous,status:'error',failedAt:now,error:'GitHub sync failed. Check the publisher GitHub connection.',failedRequestId:run.requestId || null});
     }
