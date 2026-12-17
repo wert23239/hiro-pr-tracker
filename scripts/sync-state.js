@@ -27,7 +27,7 @@ async function main(mode) {
       const plaintext = readFileSync(path.join(__dirname,'../data/prs.json'));
       await write({status:'ready',startedAt:run.startedAt || null,checkedAt:now,completedRequestId:run.requestId || null,snapshot:encryptData(plaintext),error:null});
     } else {
-      await write({...previous,status:'error',failedAt:now,error:'GitHub sync failed. Check the publisher GitHub connection.',failedRequestId:run.requestId || null});
+      await write({...previous,status:'error',startedAt:run.startedAt || previous.startedAt || null,failedAt:now,error:'GitHub sync failed. Check the publisher GitHub connection.',failedRequestId:run.requestId || null});
     }
   }
   console.log(`Cloud relay ${mode}`);

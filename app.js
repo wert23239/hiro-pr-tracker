@@ -687,7 +687,7 @@ async function refreshFromGitHub() {
           return;
         }
       }
-      if (sync?.status === 'error' && (sync.failedRequestId === id || Date.parse(sync.failedAt) > requestedAt)) throw Error('GitHub sync failed. Check login and organization app access to update PRs.');
+      if (sync?.status === 'error' && (sync.failedRequestId === id || (Date.parse(sync.startedAt) > requestedAt && Date.parse(sync.failedAt) >= Date.parse(sync.startedAt)))) throw Error('GitHub sync failed. Check login and organization app access to update PRs.');
       setReloadStatus(sync?.status === 'syncing' ? 'Refreshing from GitHub…' : 'Refresh requested · waiting for GitHub sync…');
       await new Promise(resolve => window.setTimeout(resolve, 2000));
     }
